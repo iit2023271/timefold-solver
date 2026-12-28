@@ -29,6 +29,7 @@ import ai.timefold.solver.service.maps.definition.internal.model.TravelTimeAndDi
 import ai.timefold.solver.service.maps.service.client.impl.MapService;
 import ai.timefold.solver.service.maps.service.client.impl.MapServiceOptionsSupplier;
 import ai.timefold.solver.service.maps.service.client.impl.error.MapServiceIllegalArgumentException;
+import ai.timefold.solver.service.maps.service.client.impl.error.MapServiceTooManyRequestsException;
 import ai.timefold.solver.service.maps.service.client.impl.model.TravelTimesByTimeframeWithMetadata;
 
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -65,6 +66,8 @@ public class DefaultTravelTimeAndDistanceMatrixEnricher implements TravelTimeAnd
                 .orElse(false);
     }
 
+    // A 429 from the map service is mapped to MapServiceTooManyRequestsException, which is deliberately
+    // not in abortOn, so a rate-limited request is retried instead of failing the enrichment.
     @Retry(maxRetries = 5, delay = 1, delayUnit = ChronoUnit.SECONDS, abortOn = {
             TravelTimeAndDistanceConverterException.class,
             IllegalArgumentException.class,
@@ -100,6 +103,11 @@ public class DefaultTravelTimeAndDistanceMatrixEnricher implements TravelTimeAnd
                                     .locationSetName(solverModel.getLocationSetName().orElse(null))
                                     .transportType(transportType)
                                     .build());
+        } catch (MapServiceTooManyRequestsException e) {
+            // Wait for the Retry-After period advertised by the map service, then let @Retry retry.
+            LOGGER.warn("Map service refused the travel time request with 429; retrying after {}.", e.getRetryAfter());
+            e.awaitRetryAfter();
+            throw e;
         } catch (TimefoldRuntimeException e) {
             throw e;
         } catch (Exception e) {
@@ -135,6 +143,11 @@ public class DefaultTravelTimeAndDistanceMatrixEnricher implements TravelTimeAnd
         try {
             result = mapService.getTravelTimeAndDistanceByTimeframe(locations,
                     optionsSupplier.options().transportType(transportType).build());
+        } catch (MapServiceTooManyRequestsException e) {
+            // Wait for the Retry-After period advertised by the map service, then let @Retry retry.
+            LOGGER.warn("Map service refused the travel time request with 429; retrying after {}.", e.getRetryAfter());
+            e.awaitRetryAfter();
+            throw e;
         } catch (TimefoldRuntimeException e) {
             throw e;
         } catch (Exception e) {

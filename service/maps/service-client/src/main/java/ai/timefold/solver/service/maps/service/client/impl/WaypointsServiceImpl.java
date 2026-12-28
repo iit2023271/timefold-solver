@@ -27,6 +27,7 @@ import ai.timefold.solver.service.maps.definition.preview.api.Waypoints;
 import ai.timefold.solver.service.maps.definition.preview.api.waypoints.WaypointsExtractor;
 import ai.timefold.solver.service.maps.definition.preview.api.waypoints.WaypointsExtractorBase;
 import ai.timefold.solver.service.maps.service.client.impl.error.MapServiceIllegalArgumentException;
+import ai.timefold.solver.service.maps.service.client.impl.error.MapServiceTooManyRequestsException;
 
 import org.eclipse.microprofile.faulttolerance.Retry;
 import org.eclipse.microprofile.reactive.messaging.Incoming;
@@ -84,6 +85,8 @@ public class WaypointsServiceImpl implements WaypointsService {
         return calculated.values().stream().filter(item -> objectIds.isEmpty() || objectIds.contains(item.id())).toList();
     }
 
+    // A 429 from the map service is mapped to MapServiceTooManyRequestsException, which is deliberately
+    // not in abortOn, so a rate-limited request is retried instead of losing the waypoints.
     @Retry(maxRetries = 5, delay = 1, delayUnit = ChronoUnit.SECONDS, abortOn = {
             IllegalArgumentException.class,
             MapServiceIllegalArgumentException.class
@@ -96,6 +99,11 @@ public class WaypointsServiceImpl implements WaypointsService {
 
         try {
             locations = mapService.getWaypoints(waypoints.waypoints(), optionsSupplier.getOptions());
+        } catch (MapServiceTooManyRequestsException e) {
+            // Wait for the Retry-After period advertised by the map service, then let @Retry retry.
+            LOGGER.warn("Map service refused the waypoints request with 429; retrying after {}.", e.getRetryAfter());
+            e.awaitRetryAfter();
+            throw e;
         } catch (TimefoldRuntimeException e) {
             throw e;
         } catch (Exception e) {
